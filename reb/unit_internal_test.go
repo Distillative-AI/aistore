@@ -6,10 +6,14 @@ package reb
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/NVIDIA/aistore/api/apc"
@@ -20,13 +24,199 @@ import (
 	"github.com/NVIDIA/aistore/core/meta"
 	"github.com/NVIDIA/aistore/core/mock"
 	"github.com/NVIDIA/aistore/fs"
+	"github.com/NVIDIA/aistore/transport"
+	"github.com/NVIDIA/aistore/xact/xreg"
 	"github.com/NVIDIA/aistore/xact/xs"
 )
+
+//
+// cleanup ------------------------------------------------------------------
+//
+
+const tstCksum = "0123456789abcdef"
+
+// the HRW peer decides: identical copy => remove; different content => keep
+func TestCleanupVerifyRemove(t *testing.T) {
+	tests := []struct {
+		name      string
+		peerCksum string
+		remove    bool
+	}{
+		{"identical", tstCksum, true},
+		{"diverged", "fedcba9876543210", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mi, bck := tstInitMpath(t)
+			fqn := tstPutObj(t, bck, "obj.bin", tstObjSpec{cksum: tstCksum})
+
+			clnArgs := tstClnArgs(t)
+			tstHeadT2T(t, func(*core.LOM, *meta.Snode, ...string) (*cmn.ObjectPropsV2, error) {
+				return tstPeerProps(tc.peerCksum), nil
+			})
+
+			tstWalkCleanup(t, clnArgs, mi, bck)
+
+			_, statErr := os.Stat(fqn)
+			if tc.remove {
+				if cnt := clnArgs.stats.removeMisplaced.Load(); cnt != 1 || !os.IsNotExist(statErr) {
+					t.Errorf("expecting removal: removed=%d on-disk=%v (%s)", cnt, statErr, tstClnStats(clnArgs))
+				}
+			} else if cnt := clnArgs.stats.keepDiverged.Load(); cnt != 1 || statErr != nil {
+				t.Errorf("expecting keep: kept-diverged=%d on-disk=%v (%s)", cnt, statErr, tstClnStats(clnArgs))
+			}
+		})
+	}
+}
+
+//
+// helpers
+//
+
+func tstClnArgs(t *testing.T) *clnArgs {
+	t.Helper()
+	return &clnArgs{rargs: *tstRargs(t)}
+}
+
+type (
+	tstTarget struct {
+		*mock.TargetMock
+		head func(*core.LOM, *meta.Snode, ...string) (*cmn.ObjectPropsV2, error)
+	}
+	tstSowner struct {
+		meta.Sowner
+		smap *meta.Smap
+	}
+)
+
+func (o *tstSowner) Get() *meta.Smap { return o.smap }
+
+// interface guard
+var _ core.Target = (*tstTarget)(nil)
+
+func (t *tstTarget) HeadObjT2T(lom *core.LOM, tsi *meta.Snode, reqProps ...string) (*cmn.ObjectPropsV2, error) {
+	return t.head(lom, tsi, reqProps...)
+}
+
+func tstHeadT2T(t *testing.T, f func(*core.LOM, *meta.Snode, ...string) (*cmn.ObjectPropsV2, error)) {
+	t.Helper()
+	tm, ok := core.T.(*mock.TargetMock)
+	if !ok {
+		t.Fatalf("expecting *mock.TargetMock, got %T", core.T)
+	}
+	core.T = &tstTarget{TargetMock: tm, head: f}
+	t.Cleanup(func() { core.T = tm })
+}
+
+func tstPeerProps(cksumVal string) *cmn.ObjectPropsV2 {
+	op := &cmn.ObjectPropsV2{}
+	op.Size = tstObjSize
+	op.SetCksum(cos.ChecksumOneXxh, cksumVal)
+	return op
+}
+
+// run the cleanup jogger over a single mountpath with the head-batcher of the run
+func tstWalkCleanup(t *testing.T, clnArgs *clnArgs, mi *fs.Mountpath, bck cmn.Bck) {
+	t.Helper()
+
+	rargs := &clnArgs.rargs
+	core.T.(*tstTarget).SO = &tstSowner{smap: rargs.smap}
+	clnArgs.initHdb()
+	cl := &clnJogger{
+		rebJogger: rebJogger{rargs: rargs, ver: rargs.smap.Version, wg: &sync.WaitGroup{}},
+		clnArgs:   clnArgs,
+	}
+	cl.opts.Mi = mi
+	cl.opts.CTs = []string{fs.ObjCT}
+	cl.opts.Sorted = false
+	cl.opts.Callback = cl.visitObj
+
+	if stopRange := cl.walkBck(meta.NewBck(bck.Name, apc.AIS, cmn.NsGlobal)); stopRange {
+		t.Fatal("walkBck stopped bmd.Range")
+	}
+	st := clnArgs.hdb.Load().End()
+	if v := clnArgs.stats.visits.Load(); v != 1 {
+		t.Fatalf("visited %d objects, expecting 1", v)
+	}
+	// one object: the head-batcher sends it as a per-object HEAD
+	if st.Throttled > 0 {
+		t.Skipf("head-batch: the host is at Critical load (%+v)", st)
+	}
+	if st.Fellback != 1 {
+		t.Fatalf("head-batch: %+v, expecting the object in Fellback (%s)", st, tstClnStats(clnArgs))
+	}
+}
+
+func tstClnStats(clnArgs *clnArgs) string {
+	var sb cos.SB
+	sb.Init(128)
+	clnArgs.ctlMsg(&sb)
+	return sb.String()
+}
+
+//
+// globrun ------------------------------------------------------------------
+//
 
 const (
 	tstBck  = "reb-test-bucket"
 	tstPeer = "t-peer"
 )
+
+// propagate drain failures without counting success or changing the existing object
+func TestRecvDrainError(t *testing.T) {
+	want := cmn.NewErrSlowSendingPeer(os.ErrDeadlineExceeded, 16*time.Second, cos.MiB)
+	for _, tc := range []struct {
+		name      string
+		duplicate bool
+		fail      bool
+	}{
+		{"duplicate-ok", true, false},
+		{"duplicate-timeout", true, true},
+		{"discard-timeout", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := core.T
+			t.Cleanup(func() { core.T = prev })
+			mi, bck := tstInitMpath(t)
+			t.Cleanup(func() { fs.Remove(mi.Path) })
+			fqn := tstPutObj(t, bck, "obj", tstObjSpec{cksum: tstCksum})
+			lom := core.AllocLOM("obj")
+			defer core.FreeLOM(lom)
+			if err := lom.InitCmnBck(&bck); err != nil {
+				t.Fatal(err)
+			}
+			if err := lom.Load(false, false); err != nil {
+				t.Fatal(err)
+			}
+			hdr := &transport.ObjHdr{Bck: bck, ObjName: "obj", ObjAttrs: *lom.ObjAttrs()}
+			if !tc.duplicate {
+				hdr.ObjAttrs.Size++
+				lom.Bprops().Versioning.Enabled = true
+			}
+			rargs := tstRargs(t)
+			xreb := rargs.xreb
+			xreb.Args = &xreg.RebArgs{}
+			reb := rargs.m
+			reb.stages.stage.Store(rebStageTraverse)
+			var reader io.Reader = strings.NewReader(strings.Repeat("x", int(hdr.ObjAttrs.Size)))
+			if tc.fail {
+				reader = io.MultiReader(reader, iotest.ErrReader(want))
+			}
+			err := reb.recvObjRegular(hdr, reader, xreb)
+			if tc.fail {
+				if !errors.Is(err, want) || xreb.InObjs() != 0 {
+					t.Fatalf("lost drain failure: err=%v, received=%d", err, xreb.InObjs())
+				}
+			} else if err != nil || xreb.InObjs() != 1 {
+				t.Fatalf("failed healthy drain: err=%v, received=%d", err, xreb.InObjs())
+			}
+			if info, err := os.Stat(fqn); err != nil || info.Size() != tstObjSize {
+				t.Fatalf("existing object changed: %v, %v", info, err)
+			}
+		})
+	}
+}
 
 // a per-object failure must not truncate the mountpath walk
 func TestJoggerWalkContinuesOnObjErr(t *testing.T) {
