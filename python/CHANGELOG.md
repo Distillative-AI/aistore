@@ -10,7 +10,7 @@ We structure this changelog in accordance with [Keep a Changelog](https://keepac
 
 - **BREAKING**: `Bucket.list_objects()`, `list_all_objects()`, `list_objects_iter()`,
   and `list_all_objects_iter()` now pass `start_after` to the server. This enables
-  S3 range starts and `start_after` for inventory listings (`inventory_name` or
+  S3 and Google Cloud Storage range starts and `start_after` for inventory listings (`inventory_name` or
   `ListObjectFlag.NBI`). Both require AIStore v5.3 or later. Catch `AISError`
   instead of `NotImplementedError` for unsupported providers. Iterator errors are
   raised when the first page is requested.
@@ -30,6 +30,8 @@ We structure this changelog in accordance with [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- Parallel reads through `Object.get_reader()` bound memory use for byte-range bookkeeping.
+- Closing a decoded `Batch.get()` result releases its HTTP response before the first read.
 - `BucketEntry.custom_metadata` now preserves non-UTF-8 bytes with `msgspec` 0.23.
 - `ObjectFileReader.close()` releases the buffered portion of a partially read chunk.
 - Fixed `Bucket.list_archive()` and `AISMultiShardStream` to skip objects that
