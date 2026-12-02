@@ -5,8 +5,10 @@
 package cos_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"syscall"
 	"testing"
 
 	"github.com/NVIDIA/aistore/api/apc"
@@ -114,5 +116,28 @@ func TestValidatePath(t *testing.T) {
 	}
 	if err := cos.ValidateArchpath(""); err != nil {
 		t.Errorf("ValidateArchpath(empty): unexpected error: %v", err)
+	}
+}
+
+func TestIsClientGone(t *testing.T) {
+	for _, err := range []error{
+		syscall.EPIPE,
+		syscall.ECONNRESET,
+		syscall.ECONNABORTED,
+		context.Canceled,
+	} {
+		if !cos.IsClientGone(fmt.Errorf("wrapped: %w", err)) {
+			t.Errorf("wrapped %q not classified as client-gone", err)
+		}
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("some other error"),
+		syscall.ECONNREFUSED,
+		context.DeadlineExceeded,
+	} {
+		if cos.IsClientGone(err) {
+			t.Errorf("%v incorrectly classified as client-gone", err)
+		}
 	}
 }

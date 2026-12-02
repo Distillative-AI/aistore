@@ -20,6 +20,20 @@ import (
 
 const ftcg = "Warning: failed to cold-GET"
 
+// keep client write error to tell it apart from backend read error
+type cwriter struct {
+	w   io.Writer
+	err error
+}
+
+func (cw *cwriter) Write(b []byte) (n int, err error) {
+	n, err = cw.w.Write(b)
+	if err != nil {
+		cw.err = err
+	}
+	return n, err
+}
+
 // stats and redundancy (compare w/ goi.txfini)
 func (goi *getOI) _fini(revert string, fullSize, txSize int64) error {
 	lom := goi.lom
@@ -115,7 +129,8 @@ func (goi *getOI) coldStream(res *core.GetReaderResult) error {
 		written   int64
 		buf, slab = t.gmm.AllocSize(_txsize(res.Size))
 		cksum     = cos.NewCksumHash(lom.CksumConf().Type)
-		mw        = cos.NewWriterMulti(goi.w, lmfh, cksum.H)
+		cw        = &cwriter{w: goi.w}
+		mw        = cos.NewWriterMulti(cw, lmfh, cksum.H)
 		whdr      = goi.w.Header()
 	)
 
@@ -126,6 +141,9 @@ func (goi *getOI) coldStream(res *core.GetReaderResult) error {
 	cmn.CloseRemote(res.R, lom, 4, cos.ModAIS)
 
 	if err != nil {
+		if cw.err != nil && goi.isClientGone(cw.err) {
+			goi.txerr = txerrClientGone // see target.getObject for disconnect accounting
+		}
 		goi._cleanup(revert, lmfh, buf, slab, err, "(rr/wl)")
 		return cmn.ErrGetTxBenign
 	}

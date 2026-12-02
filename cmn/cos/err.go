@@ -273,14 +273,12 @@ func IsErrRetriableConn(err error) (yes bool) {
 }
 
 // true when an HTTP response write failed
-// because the peer went away (client canceled/closed/reset)
+// because the client canceled, closed, or reset the connection
 func IsClientGone(err error) bool {
-	if errors.Is(err, syscall.EPIPE) ||
+	return errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNABORTED) {
-		return true
-	}
-	return errors.Is(err, context.Canceled)
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, context.Canceled)
 }
 
 // request/HTTP client timeout

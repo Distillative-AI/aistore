@@ -21,6 +21,7 @@ import (
 	"github.com/NVIDIA/aistore/cmn/nlog"
 	"github.com/NVIDIA/aistore/core"
 	"github.com/NVIDIA/aistore/core/meta"
+	"github.com/NVIDIA/aistore/fs"
 	"github.com/NVIDIA/aistore/memsys"
 
 	"github.com/tinylib/msgp/msgp"
@@ -28,17 +29,12 @@ import (
 
 // NBI pagination note:
 //
-// In the context of inventory listing, lsmsg.PageSize is best-effort and approximate:
-// - each target delivers an approximate share of the requested page size,
-//   subject to local chunking, minimum bounds, and slight overfetch;
-// - proxy then merges, sorts, and truncates the combined result.
-// - the actual number of returned entries may differ from the requested PageSize
-//   (if specified).
-// PageSize=0 is strongly recommended: lets the system optimize per-target
-// chunk reads and minimize the total number of distributed-merge roundtrips.
+// lsmsg.PageSize is per target (owner proxy caches, merges, and paginates - see ais/plstnbi):
+// - PageSize=0: chunk-driven (current chunk size) - minimizes local reads and proxy roundtrips
+// - otherwise, at least minPageSize entries
 
 const (
-	minPageSize = max(10, apc.MinInvNamesPerChunk) // 10
+	minPageSize = apc.MinNBIPageSize
 )
 
 // TODO:
@@ -46,11 +42,20 @@ const (
 // - feat: support listing jobs that currently rely-on/reuse:
 //   - npgCtx.nextPageR() (bucket summary)
 //   - npgCtx.nextPageA() (all list-range jobs: prefetch, evict, transform-copy-objs, etc.)
+// - feat: resume by key when the inventory is replaced
+//   - reload ufest, then seekAfter(token)
+//   - mixes two snapshots and targets swap at different times
 // - returned errors: unify; add details
 
+// NBI locking:
+// - list takes the r-lock per chunk only to check and open it (see openChunk)
+// - create --force and destroy take the w-lock with a bounded wait (see rmNBI)
+// - bucket removal takes no lock and aborts the listings first (see _postBMD)
 type nbiCtx struct {
 	lom       *core.LOM      // .sys_inventory/BUCKET-UNAME/INV-NAME
 	ufest     *core.Ufest    // completed and loaded
+	name      string         // inventory name
+	started   int64          // see nbiStarted
 	cksum     *cos.CksumHash // chunk header checksum (protection)
 	slab      *memsys.Slab   // see (reusable buffer)
 	bck       *meta.Bck      // source bucket
@@ -65,7 +70,6 @@ type nbiCtx struct {
 	}
 	nidx     int // next index within `entries` (limited scope)
 	chunkNum int // current chunk number (1-based)
-	nat      int // number of active targets (excepting mainternance mode)
 }
 
 func (nbi *nbiCtx) init(invName string) error {
@@ -76,9 +80,12 @@ func (nbi *nbiCtx) init(invName string) error {
 		return err
 	}
 
-	lom.Lock(false) // r-lock for the listing duration
+	nbi.name = invName
 
-	if err := nbi._load(lom); err != nil {
+	lom.Lock(false)
+	err := nbi._load(lom)
+	lom.Unlock(false)
+	if err != nil {
 		nbi.cleanup()
 		return err
 	}
@@ -99,14 +106,6 @@ func (nbi *nbiCtx) init(invName string) error {
 	if err := nbi.readChunk(1, ""); err != nil {
 		nbi.cleanup()
 		return err
-	}
-
-	smap := core.T.Sowner().Get()
-	nbi.nat = smap.CountActiveTs()
-
-	if nbi.nat == 0 {
-		nbi.cleanup()
-		return cmn.NewErrNoNodes(apc.Target, smap.CountTargets())
 	}
 
 	hroom := max(nbi.hdr.entryCount>>4, 128)
@@ -136,6 +135,11 @@ func (nbi *nbiCtx) _load(lom *core.LOM) error {
 	if err := lom.Load(true, true); err != nil {
 		return err
 	}
+	started, err := nbiStarted(lom.FQN)
+	if err != nil {
+		return nbi.emit(err)
+	}
+	nbi.started = started
 
 	// special: when bucket is "smaller" than cluster
 	if lom.Lsize() == 0 {
@@ -166,9 +170,6 @@ func (nbi *nbiCtx) emit(err error) error {
 }
 
 func (nbi *nbiCtx) cleanup() {
-	if nbi.lom != nil {
-		nbi.lom.Unlock(false)
-	}
 	if nbi.buf != nil && nbi.slab != nil {
 		nbi.slab.Free(nbi.buf)
 	}
@@ -233,10 +234,16 @@ func _closeChunk(fh *os.File) {
 }
 
 // read the header and leave the file positioned at the payload (nil file on cache hit)
+// - the open file stays readable after removal (see NBI locking note)
 func (nbi *nbiCtx) openChunk(num int, hdr *nbiChunkHdr) (*os.File, error) {
 	if num == nbi.cache.chunkNum {
 		*hdr = nbi.cache.hdr
 		return nil, nil
+	}
+	nbi.lom.Lock(false)
+	defer nbi.lom.Unlock(false)
+	if err := nbi.checkInv(); err != nil {
+		return nil, err
 	}
 	chunk, err := nbi.ufest.GetChunk(num)
 	if err != nil {
@@ -323,6 +330,28 @@ func (nbi *nbiCtx) readPayload(fh *os.File) error {
 	return nil
 }
 
+// check if the inventory is still the same as init() loaded
+func (nbi *nbiCtx) checkInv() error {
+	started, err := nbiStarted(nbi.lom.FQN)
+	switch {
+	case cos.IsNotExist(err):
+		return nbi.emit(cos.NewErrNotFoundFmt(core.T, "inventory %q not found (removed while listing)", nbi.name))
+	case err != nil:
+		return nbi.emit(err)
+	case started != nbi.started:
+		return nbi.emit(fmt.Errorf("inventory %q %w", nbi.name, errNBIReplaced))
+	}
+	return nil
+}
+
+func nbiStarted(fqn string) (int64, error) {
+	nbiMeta, err := fs.GetNBI(fqn)
+	if err != nil || nbiMeta == nil {
+		return 0, err
+	}
+	return nbiMeta.Started, nil
+}
+
 func (nbi *nbiCtx) skip() { nbi.nidx = len(nbi.entries) } // in re: prefix
 
 // nrCollapse checks whether the entry should be collapsed into a virtual directory
@@ -345,15 +374,10 @@ func nrCollapse(name string, msg *apc.LsoMsg, lst *cmn.LsoRes) string {
 }
 
 func (nbi *nbiCtx) pageSize(msg *apc.LsoMsg) int {
-	// chunk-driven (optimize local reads/merge roundtrips)
-	n := max(len(nbi.entries), minPageSize)
 	if msg.PageSize == 0 {
-		return n
+		return max(len(nbi.entries), minPageSize) // chunk-driven
 	}
-
-	// honor requested size approximately, per target
-	share := cos.DivRound(int(msg.PageSize), nbi.nat)
-	return max(minPageSize, cos.DivRound(share*5, 4)) // overshoot by 25%
+	return max(int(msg.PageSize), minPageSize)
 }
 
 func (nbi *nbiCtx) nextPage(msg *apc.LsoMsg, lst *cmn.LsoRes) error {

@@ -56,6 +56,7 @@ var clusterFeatDesc = [...]string{
 	"disable kernel TLS transmit offload and sendfile for HTTPS (reserved for internal use; may be redefined or removed at any time)",
 	"legacy TensorFlow: reinterpret '?' inside a decoded S3 object path as the start of query parameters",
 	"GET(object): disable client write and backend read deadlines (minimum transfer rate, see timeout.send_file_time)",
+	"count GET(object) client disconnects (client gone mid-response) as errors (default: don't)",
 
 	// apc.ResetToken ("none") ===========
 }
@@ -92,6 +93,7 @@ var featTags = map[string]string{
 	"Disable-KTLS":                         "net,compat,overhead",
 	"S3-TensorFlow-Query":                  "s3,compat,integrity-",
 	"Disable-GET-Deadline":                 "ops,security-",
+	"Count-Client-Disconnect-Stats":        "telemetry,ops",
 }
 
 // common (cluster, bucket) feature-flags (set, show) helper
@@ -102,7 +104,8 @@ func printFeatVerbose(c *cli.Context, flags feat.Flags, scopeBucket bool) error 
 }
 
 func _flattenFeat(flags feat.Flags, scopeBucket bool) (flat nvpairList) {
-	for i, f := range feat.Cluster {
+	for i := range feat.Cluster {
+		f := feat.Cluster[i]
 		if i == 0 { // bit 0 reserved since v5.1
 			continue
 		}

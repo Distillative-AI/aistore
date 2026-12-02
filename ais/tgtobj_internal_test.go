@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -998,6 +999,103 @@ func TestGetObjectColdMissReset(t *testing.T) {
 		tassert.Fatalf(t, fresh.IsLocked() == apc.LockNone, "warm GET leaked the object lock")
 		_, err = mockTarget.EvictObject(fresh)
 		tassert.CheckFatal(t, err)
+	}
+}
+
+//
+// GET transmit error classification
+//
+
+func txConnErr(op string, errno syscall.Errno) error {
+	return &net.OpError{Op: op, Err: os.NewSyscallError(op, errno)}
+}
+
+func TestTxErrClassify(t *testing.T) {
+	bck := meta.NewBck(testBucket, apc.AIS, cmn.NsGlobal)
+	lom := core.AllocLOM("txerr-classify")
+	defer core.FreeLOM(lom)
+	tassert.CheckFatal(t, lom.InitBck(bck))
+
+	deadlineErr := &net.OpError{Op: "write", Err: os.ErrDeadlineExceeded}
+	resetErr := txConnErr("write", syscall.ECONNRESET)
+
+	tests := []struct {
+		name      string
+		err       error
+		withWctrl bool
+		canceled  bool // request context
+		wantTxerr txerrType
+	}{
+		{
+			name:      "deadline-exceeded-with-wctrl",
+			err:       deadlineErr,
+			withWctrl: true,
+			wantTxerr: txerrSlowClient,
+		},
+		{
+			name:      "deadline-exceeded-without-wctrl",
+			err:       deadlineErr,
+			withWctrl: false,
+			wantTxerr: txerrNone,
+		},
+		{
+			name:      "deadline-precedes-client-gone",
+			err:       errors.Join(deadlineErr, resetErr),
+			withWctrl: true,
+			wantTxerr: txerrSlowClient,
+		},
+		{
+			name:      "econnreset",
+			err:       resetErr,
+			withWctrl: true,
+			wantTxerr: txerrClientGone,
+		},
+		{
+			name:      "epipe",
+			err:       txConnErr("write", syscall.EPIPE),
+			withWctrl: true,
+			wantTxerr: txerrClientGone,
+		},
+		{
+			name:      "context-canceled",
+			err:       context.Canceled,
+			withWctrl: true,
+			wantTxerr: txerrClientGone,
+		},
+		{
+			name:      "retriable-not-client-gone",
+			err:       txConnErr("write", syscall.ECONNREFUSED),
+			withWctrl: true,
+			wantTxerr: txerrNone,
+		},
+		{
+			name:      "canceled-ctx-opaque-err", // e.g., HTTP/2 stream closed
+			err:       errors.New("stream closed"),
+			canceled:  true,
+			wantTxerr: txerrClientGone,
+		},
+		{
+			name:      "canceled-ctx-local-io-err",
+			err:       &os.PathError{Op: "read", Path: lom.FQN, Err: syscall.EIO},
+			canceled:  true,
+			wantTxerr: txerrNone,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			goi := getOI{t: mockTarget, lom: lom, wtout: time.Minute}
+			if tc.canceled {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				goi.req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/", http.NoBody)
+			}
+			if tc.withWctrl {
+				goi.wctrl = &wdlCountingWriter{}
+			}
+			errTx := goi._txerr(tc.err, lom.FQN, 100, 1024, true /*committed*/)
+			tassert.Fatalf(t, errTx == cmn.ErrGetTxBenign, "expected ErrGetTxBenign, got %v", errTx)
+			tassert.Fatalf(t, goi.txerr == tc.wantTxerr, "txerr=%d, want %d", goi.txerr, tc.wantTxerr)
+		})
 	}
 }
 
