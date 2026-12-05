@@ -1,6 +1,7 @@
 // Package transport provides long-lived http/tcp connections for intra-cluster communications
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package transport
 
@@ -205,7 +206,7 @@ func (it *iterator) Read(p []byte) (n int, err error) { return it.body.Read(p) }
 // peer sending below minimum transfer rate: count and (sparsely) log
 func (it *iterator) slowPeer(err error) {
 	g.tstats.Inc(cos.ErrStreamsInSlowPeerCount)
-	cmn.SparseWarn(cos.ModTransport, g.tstats.Get(cos.ErrStreamsInSlowPeerCount), "(receive)", it.loghdr, "err:", err)
+	cos.SparseWarn(cmn.Rom.V(5, cos.ModTransport), g.tstats.Get(cos.ErrStreamsInSlowPeerCount), "(receive)", it.loghdr, "err:", err)
 }
 
 func (it *iterator) rxloop(mm *memsys.MMSA) (err error) {

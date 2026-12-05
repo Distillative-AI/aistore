@@ -1,6 +1,7 @@
 // Package integration_test.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package integration_test
 
@@ -305,13 +306,13 @@ func TestRenameObjects(t *testing.T) {
 }
 
 func TestObjectPrefix(t *testing.T) {
-	runProviderTests(t, func(t *testing.T, bck *meta.Bck) {
+	runLsoProviderTests(t, func(t *testing.T, bck *meta.Bck, mode *lsoMode) {
 		var (
 			proxyURL  = tools.RandomProxyURL(t)
 			b         = bck.Clone()
 			fileNames = prefixCreateFiles(t, proxyURL, b, bck.Props.Cksum.Type)
 		)
-		prefixLookup(t, proxyURL, b, fileNames)
+		prefixLookup(t, proxyURL, b, fileNames, mode)
 		prefixCleanup(t, proxyURL, b, fileNames)
 	})
 }

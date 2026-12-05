@@ -1,6 +1,7 @@
 // Package cos provides common low-level types and utilities for all aistore projects
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package cos
 
@@ -24,6 +25,13 @@ const (
 const (
 	SchedLatencyCritMin = 50 * time.Millisecond
 	SchedLatencyCritMax = 500 * time.Millisecond
+)
+
+// sparse logging intervals
+const (
+	StatsLogMin = time.Minute      // internal stats
+	JobLogMin   = 30 * time.Second // running job (progress and warnings)
+	JobLogMax   = time.Minute
 )
 
 // wait duration => probing frequency

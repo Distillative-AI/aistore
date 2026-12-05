@@ -1,6 +1,7 @@
 // Package reb provides global cluster-wide rebalance upon adding/removing storage nodes.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package reb
 
@@ -11,6 +12,7 @@ import (
 	"github.com/NVIDIA/aistore/cmn/cos"
 	"github.com/NVIDIA/aistore/cmn/mono"
 	"github.com/NVIDIA/aistore/core"
+	"github.com/NVIDIA/aistore/xact/xs"
 )
 
 // Per-stage begin/end nanos surfaced via CtlMsg (`ais show job`):
@@ -85,7 +87,8 @@ func (s *rebStats) finalize() {
 }
 
 // xreb.CtlMsg() callback (set via xreg.RebArgs)
-func (rargs *rargs) ctlMsg(sb *cos.SB) {
+// - use the calling xaction: rargs.xreb is assigned later, in _renew
+func (rargs *rargs) ctlMsg(xctn core.Xact, sb *cos.SB) {
 	if sb.Len() > 0 {
 		sb.WriteString("; ")
 	}
@@ -96,7 +99,7 @@ func (rargs *rargs) ctlMsg(sb *cos.SB) {
 	s := &rargs.stats
 	sb.WriteString(stages[s.curStage.Load()])
 
-	xreb := rargs.xreb
+	xreb := xctn.(*xs.Rebalance)
 	aborted := xreb.IsAborted()
 	if aborted {
 		sb.WriteString(" aborted")

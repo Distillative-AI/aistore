@@ -2,7 +2,8 @@
 // least recently used cache replacement). It also serves as a built-in garbage-collection
 // mechanism for orphaned workfiles.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package space
 
@@ -439,7 +440,7 @@ func (p *clnP) peerReply(ent *core.HdbEnt) {
 		return
 	case apc.HdbDiverged:
 		cnt := stats.keepDiverged.Inc()
-		cmn.SparseWarn(cos.ModSpace, cnt, p.ini.Xaction.Name(), "diverged:", ent.LIF.Cname(), "peer:", ent.Tsi.StringEx(), ent.Cause, "[ keep:", cnt, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModSpace), cnt, p.ini.Xaction.Name(), "diverged:", ent.LIF.Cname(), "peer:", ent.Tsi.StringEx(), ent.Cause, "[ keep:", cnt, "]")
 		return
 	case apc.HdbBusy: // the peer could not lock it
 		if cmn.Rom.V(4, cos.ModSpace) {
@@ -448,7 +449,7 @@ func (p *clnP) peerReply(ent *core.HdbEnt) {
 		return
 	default: // no answer or failed
 		cnt := stats.errHEAD.Inc()
-		cmn.SparseWarn(cos.ModSpace, cnt, p.ini.Xaction.Name(), ent.Tsi.StringEx(), "head-batch(", ent.LIF.Cname(), ") returned", ent.Status, ent.Cause)
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModSpace), cnt, p.ini.Xaction.Name(), ent.Tsi.StringEx(), "head-batch(", ent.LIF.Cname(), ") returned", ent.Status, ent.Cause)
 		return
 	}
 	stats.migrated.Inc()
@@ -511,7 +512,7 @@ func (p *clnP) rmUnchanged(ent *core.HdbEnt) (int64, bool) {
 	}
 	if !ent.Unchanged(lom) {
 		cnt := xcln.stats.keepChanged.Inc()
-		cmn.SparseWarn(cos.ModSpace, cnt, xcln.Name(), "changed after the peer check, keep:", lom.Cname(), "[ keep:", cnt, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModSpace), cnt, xcln.Name(), "changed after the peer check, keep:", lom.Cname(), "[ keep:", cnt, "]")
 		return 0, false
 	}
 	size := lom.Lsize()
@@ -730,7 +731,7 @@ func (j *clnJ) visitSysBck(parsed *fs.ParsedFQN, fqn string) {
 	case fs.ObjCT, fs.ChunkCT, fs.ChunkMetaCT:
 		if sysBckEntryOrphaned(&j.bck, parsed.ContentType, parsed.ObjName) {
 			cnt := j.ini.Xaction.stats.sysBckRm.Inc()
-			cmn.SparseWarn(cos.ModSpace, cnt, j.String(), "rm orphan system-bucket entry:", fqn, "[", cnt, "]")
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModSpace), cnt, j.String(), "rm orphan system-bucket entry:", fqn, "[", cnt, "]")
 			j.sysBck = append(j.sysBck, fqn)
 			j.rmAnyBatch(flagRmSysBck)
 		}

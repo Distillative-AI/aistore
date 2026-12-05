@@ -1,6 +1,7 @@
 // Package xact provides core functionality for the AIStore eXtended Actions (xactions).
 /*
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package xs
 
@@ -165,7 +166,7 @@ func (s *sentinel) status(tid string, progressTimeout time.Duration, ecnt *atomi
 	tsi := s.smap.GetTarget(tid)
 	rs, flags, cause, err := s.base.QueryStatus(tsi)
 	if err != nil {
-		cmn.SparseWarn(cos.ModXs, ecnt.Inc(), s.r.Name(), xact.OpcodeStatus, tsi.StringEx(), err)
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModXs), ecnt.Inc(), s.r.Name(), xact.OpcodeStatus, tsi.StringEx(), err)
 		s.pend.mu.Lock()
 		last, pending := s.pend.last[tid]
 		s.pend.mu.Unlock()

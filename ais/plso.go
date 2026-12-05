@@ -1,6 +1,7 @@
 // Package ais provides AIStore's proxy and target nodes.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package ais
 
@@ -246,7 +247,7 @@ func (c *lsoCtx) owner() (psi *meta.Snode, err error) {
 	c.newls = lsmsg.UUID == ""
 	if c.newls {
 		if c.s3tok == nil && lsmsg.ContinuationToken != "" {
-			cmn.SparseWarn(cos.ModAIS, _ecntID.Inc(), p, apc.ActList, bck.Cname(""),
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModAIS), _ecntID.Inc(), p, apc.ActList, bck.Cname(""),
 				"continuation token without UUID: starting a new listing (note: retain LsoMsg.UUID across pages)")
 		}
 		lsmsg.UUID = cos.GenUUID()

@@ -1,6 +1,7 @@
 // Package ais provides AIStore's proxy and target nodes.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 
 //go:generate go run ../tools/gendocs/
@@ -2201,10 +2202,6 @@ func (p *proxy) _bcr(w http.ResponseWriter, r *http.Request, query url.Values, m
 	}
 
 	// 7. finally
-	if bck.Props == nil {
-		bargs := bckPropsArgs{bck: bck}
-		bck.Props = bargs.inheritMerge() // all cluster-defaults
-	}
 	if err := p.createBucket(msg, bck, remoteHdr); err != nil {
 		p.writeErr(w, r, err, crerrStatus(err))
 	}

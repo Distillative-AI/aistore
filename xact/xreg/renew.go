@@ -1,6 +1,7 @@
 // Package xreg provides registry and (renew, find) functions for AIS eXtended Actions (xactions).
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package xreg
 
@@ -157,6 +158,11 @@ func (r *registry) _renewLocked(entry Renewable, flt *Flt) (rns RenewRes, aborte
 		if wpr == WprAbort {
 			xprev.Abort(cmn.ErrXactRenewAbort)
 			return RenewRes{}, true
+		}
+	} else if flt.ID != "" {
+		// renew by ID: do not restart what the user stopped
+		if xstopped := r.entries.findStopped(flt.ID); xstopped != nil {
+			return RenewRes{Err: cmn.NewErrAborted(xstopped.Name(), "", cmn.ErrXactUserAbort)}, false
 		}
 	}
 	if err = entry.Start(); err != nil {

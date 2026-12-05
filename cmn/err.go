@@ -1,7 +1,8 @@
 // Package cmn provides common constants, types, and utilities for AIS clients
 // and AIStore.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package cmn
 
@@ -854,6 +855,8 @@ func (e *ErrAborted) Error() (s string) {
 func (e *ErrAborted) Unwrap() (err error) { return e.err }
 
 func IsErrAborted(err error) bool { return AsErrAborted(err) != nil }
+
+func IsUserAbort(err error) bool { return errors.Is(err, ErrXactUserAbort) }
 
 func AsErrAborted(err error) (errAborted *ErrAborted) {
 	var ok bool

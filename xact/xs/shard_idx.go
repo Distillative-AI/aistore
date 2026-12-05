@@ -1,7 +1,8 @@
 // Package xs is a collection of eXtended actions (xactions), including multi-object
 // operations, list-objects, (cluster) rebalance and (target) resilver, ETL, and more.
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package xs
 
@@ -10,7 +11,6 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/NVIDIA/aistore/api/apc"
 	"github.com/NVIDIA/aistore/cmn"
@@ -31,8 +31,6 @@ import (
 // - bckjogrunner: support `NonRecurs` mode
 // - add self-healing mechanism: detect the corrupted index on the fly and repair it
 
-const idxLogInterval = 30 * time.Second
-
 type (
 	shardIndexFactory struct {
 		xreg.RenewBase
@@ -51,7 +49,7 @@ type (
 			corrupt    atomic.Int64 // corrupt indexes successfully rebuilt
 			cached     atomic.Int64 // indexes loaded or reused in memory
 		}
-		lastLog atomic.Int64 // last log timestamp (sparse)
+		logged cos.SparseLog // CtlMsg snapshot
 	}
 )
 
@@ -164,8 +162,7 @@ func (r *xactShardIndex) do(lom *core.LOM, _ []byte) error {
 		}
 	}
 
-	if now := mono.NanoTime(); time.Duration(now-r.lastLog.Load()) > idxLogInterval {
-		r.lastLog.Store(now)
+	if r.logged.Due(mono.NanoTime(), r.Config.Log.JobIval(), cmn.Rom.V(4, cos.ModXs)) {
 		nlog.Infoln(r.Name(), "ctlmsg (", r.CtlMsg(), ")")
 	}
 	return nil

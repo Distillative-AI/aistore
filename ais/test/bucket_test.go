@@ -1,6 +1,7 @@
 // Package integration_test.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package integration_test
 
@@ -323,6 +324,50 @@ func TestCreateRemoteBucket(t *testing.T) {
 			tassert.Fatalf(t, herr.Status == http.StatusNotImplemented || strings.Contains(herr.Message, "support"),
 				"expecting 501 status or unsupported, got %+v", herr)
 		}
+	}
+}
+
+// registering a remote bucket (explicitly or on first access) must keep its discovered AWS region
+func TestRemoteBucketRegionOnAdd(t *testing.T) {
+	var (
+		proxyURL = tools.RandomProxyURL(t)
+		bp       = tools.BaseAPIParams(proxyURL)
+	)
+	tools.CheckSkip(t, &tools.SkipTestArgs{RemoteBck: true, RequiredCloudProvider: apc.AWS, Bck: cliBck})
+
+	// remote truth: HEAD without adding to BMD
+	probe := cmn.Bck{Provider: cliBck.Provider, Name: cliBck.Name, Ns: cmn.Ns{Name: trand.String(8)}}
+	expected, err := api.HeadBucket(bp, probe, true /*dontAddRemote*/)
+	tassert.CheckFatal(t, err)
+	tassert.Fatalf(t, expected.Extra.AWS.CloudRegion != "", "%s: no region discovered", probe.Cname(""))
+
+	tests := []struct {
+		name     string
+		explicit bool
+	}{
+		{name: "create", explicit: true},
+		{name: "first-access", explicit: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bck := cmn.Bck{Provider: cliBck.Provider, Name: cliBck.Name, Ns: cmn.Ns{Name: trand.String(8)}}
+			if test.explicit {
+				err = api.CreateBucket(bp, bck, nil)
+			} else {
+				_, err = api.HeadBucket(bp, bck, false /*dontAddRemote*/)
+			}
+			tassert.CheckFatal(t, err)
+			t.Cleanup(func() {
+				tools.EvictRemoteBucket(t, proxyURL, bck, false /*keepMD*/)
+			})
+
+			_, props, _, err := api.GetBucketInfo(bp, bck, &api.BinfoArgs{FltPresence: apc.FltPresent})
+			tassert.CheckFatal(t, err)
+			tassert.Fatalf(t, props.Extra.AWS.CloudRegion == expected.Extra.AWS.CloudRegion,
+				"%s: expected region %q, got %q", bck.Cname(""), expected.Extra.AWS.CloudRegion, props.Extra.AWS.CloudRegion)
+			tassert.Fatalf(t, props.Versioning.Enabled == expected.Versioning.Enabled,
+				"%s: expected versioning %t, got %t", bck.Cname(""), expected.Versioning.Enabled, props.Versioning.Enabled)
+		})
 	}
 }
 
@@ -3167,14 +3212,13 @@ func TestBucketListAndSummary(t *testing.T) {
 				msg := &apc.LsoMsg{PageSize: int64(min(m.num/3, 256))} // mult. pages
 				if test.cached {
 					msg.Flags = apc.LsCached
+					mode := &lsoMode{}
+					mode.checkCount(t, bp, m.bck, msg, api.ListArgs{}, expectedFiles)
+					return
 				}
-				lst, err := api.ListObjects(bp, m.bck, msg, api.ListArgs{})
-				tassert.CheckFatal(t, err)
-
-				if len(lst.Entries) != expectedFiles {
-					t.Errorf("number of listed objects (%d) is different from expected (%d)",
-						len(lst.Entries), expectedFiles)
-				}
+				runLsoModes(t, m.bck, func(t *testing.T, mode *lsoMode) {
+					mode.checkCount(t, bp, m.bck, msg, api.ListArgs{}, expectedFiles)
+				})
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 // Package reb provides global cluster-wide rebalance upon adding/removing storage nodes.
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package reb
 
@@ -150,7 +151,7 @@ func tstWalkCleanup(t *testing.T, clnArgs *clnArgs, mi *fs.Mountpath, bck cmn.Bc
 func tstClnStats(clnArgs *clnArgs) string {
 	var sb cos.SB
 	sb.Init(128)
-	clnArgs.ctlMsg(&sb)
+	clnArgs.ctlMsg(clnArgs.xreb, &sb)
 	return sb.String()
 }
 

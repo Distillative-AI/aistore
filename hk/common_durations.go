@@ -1,7 +1,8 @@
 // Package hk provides mechanism for registering cleanup
 // functions which are invoked at specified intervals.
 /*
- * Copyright (c) 2023-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package hk
 
@@ -20,7 +21,9 @@ const (
 	// when things are getting _old_
 	//
 	OldAgeXshort   = time.Minute      // Brief xactions (currently, x-list only - see `xact.Descriptor`)
+	OldAgeXstopped = time.Minute      // Brief xactions stopped by user: refuse renew-by-ID (see xreg)
 	OldAgeXshortV  = 10 * time.Minute // ditto, at V(4, ModXs)
+
 	OldAgeX        = time.Hour        // non-Brief xactions (see `xact.Descriptor`)
 	OldAgeNotif    = 3 * time.Minute  // old notifications
 	OldAgeNotifLso = 10 * time.Second // note: seconds

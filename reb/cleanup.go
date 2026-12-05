@@ -1,6 +1,7 @@
 // Package reb provides global cluster-wide rebalance upon adding/removing storage nodes.
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package reb
 
@@ -374,7 +375,7 @@ func (clnArgs *clnArgs) peerReply(ent *core.HdbEnt) {
 	case apc.HdbDiverged:
 		if !clnArgs.force {
 			cnt := stats.keepDiverged.Inc()
-			cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, "diverged:", ent.LIF.Cname(), "peer:", ent.Tsi.StringEx(), ent.Cause, "[ keep:", cnt, "]")
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, "diverged:", ent.LIF.Cname(), "peer:", ent.Tsi.StringEx(), ent.Cause, "[ keep:", cnt, "]")
 			return
 		}
 		diverged = errors.New(ent.Cause)
@@ -388,7 +389,7 @@ func (clnArgs *clnArgs) peerReply(ent *core.HdbEnt) {
 		return
 	default: // no answer or failed
 		cnt := stats.errHEAD.Inc()
-		cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, ent.Tsi.StringEx(), "head-batch(", ent.LIF.Cname(), ") returned", ent.Status, ent.Cause)
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, ent.Tsi.StringEx(), "head-batch(", ent.LIF.Cname(), ") returned", ent.Status, ent.Cause)
 		return
 	}
 	lom, err := ent.LIF.LOM()
@@ -423,7 +424,7 @@ func (clnArgs *clnArgs) verifyRemove(lom *core.LOM, tsi *meta.Snode) error {
 			stats.keepPeerMissing.Inc()
 		} else {
 			cnt := stats.errHEAD.Inc()
-			cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, tsi.StringEx(), "HEAD(", lom.Cname(), ") returned", err)
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, tsi.StringEx(), "HEAD(", lom.Cname(), ") returned", err)
 		}
 		return cmn.ErrSkip
 	}
@@ -432,7 +433,7 @@ func (clnArgs *clnArgs) verifyRemove(lom *core.LOM, tsi *meta.Snode) error {
 	if eqErr := oa.CheckEq(op); eqErr != nil {
 		if !clnArgs.force {
 			cnt := stats.keepDiverged.Inc()
-			cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, "diverged:", lom.Cname(), "peer:", tsi.StringEx(), eqErr, "[ keep:", cnt, "]")
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, "diverged:", lom.Cname(), "peer:", tsi.StringEx(), eqErr, "[ keep:", cnt, "]")
 			return cmn.ErrSkip
 		}
 		diverged = eqErr
@@ -490,19 +491,19 @@ func (clnArgs *clnArgs) remove(lom *core.LOM, unchanged func(*core.LOM) bool, di
 	}
 	if !unchanged(lom) {
 		cnt := stats.skipChanged.Inc()
-		cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, "changed while unlocked, keep:", lom.Cname(), "[ changed:", cnt, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, "changed while unlocked, keep:", lom.Cname(), "[ changed:", cnt, "]")
 		return false
 	}
 
 	size := lom.Lsize()
 	if errRm := lom.RemoveObj(); errRm != nil {
 		cnt := stats.errRemove.Inc()
-		cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, "remove failed:", lom.Cname(), errRm, "[ failures:", cnt, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, "remove failed:", lom.Cname(), errRm, "[ failures:", cnt, "]")
 		return false
 	}
 	if diverged != nil {
 		cnt := stats.removeDiverged.Inc()
-		cmn.SparseWarn(cos.ModReb, cnt, clnArgs.logHdr, "force-removed diverged:", lom.Cname(), diverged, "[ forced:", cnt, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModReb), cnt, clnArgs.logHdr, "force-removed diverged:", lom.Cname(), diverged, "[ forced:", cnt, "]")
 	}
 
 	clnArgs.xreb.ObjsAdd(1, size)
@@ -511,7 +512,7 @@ func (clnArgs *clnArgs) remove(lom *core.LOM, unchanged func(*core.LOM) bool, di
 }
 
 // xreb.CtlMsg() callback (set via xreg.RebArgs; compare with reb/ctlmsg.go)
-func (clnArgs *clnArgs) ctlMsg(sb *cos.SB) {
+func (clnArgs *clnArgs) ctlMsg(xctn core.Xact, sb *cos.SB) {
 	if sb.Len() > 0 {
 		sb.WriteString("; ")
 	}
@@ -522,10 +523,9 @@ func (clnArgs *clnArgs) ctlMsg(sb *cos.SB) {
 	} else {
 		sb.WriteString(":cleanup")
 	}
-	xreb := clnArgs.xreb
-	if xreb.IsAborted() {
+	if xctn.IsAborted() {
 		sb.WriteString(" aborted")
-	} else if xreb.IsDone() {
+	} else if xctn.IsDone() {
 		sb.WriteString(" done")
 	}
 
@@ -574,7 +574,7 @@ func (clnArgs *clnArgs) ctlMsg(sb *cos.SB) {
 	}
 
 	// errors
-	if ecnt := xreb.ErrCnt(); ecnt > 0 {
+	if ecnt := xctn.ErrCnt(); ecnt > 0 {
 		sb.WriteString(" errs:")
 		sb.WriteInt(ecnt)
 	}

@@ -1,6 +1,7 @@
 // Package ais provides AIStore's proxy and target nodes.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package ais
 
@@ -1009,7 +1010,7 @@ func (t *target) getObject(w http.ResponseWriter, r *http.Request, dpq *dpq, bck
 			t.statsT.IncWith(stats.ErrGetCount, vlabs)
 
 			cnt := t.statsT.Get(stats.ErrGetSlowClientCount)
-			cmn.SparseWarn(cos.ModAIS, cnt, "(transmit)", goi.lom.Cname(), "err:", goi.slowClient())
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModAIS), cnt, "(transmit)", goi.lom.Cname(), "err:", goi.slowClient())
 		case goi.txerr == txerrClientGone:
 			if goi.lom.IsFeatureSet(feat.CountClientDisconnectStats) {
 				t.statsT.IncWith(stats.ErrGetCount, vlabs)
@@ -1023,7 +1024,7 @@ func (t *target) getObject(w http.ResponseWriter, r *http.Request, dpq *dpq, bck
 			t.statsT.IncWith(stats.IOErrGetCount, vlabs)
 
 			cnt := t.statsT.Get(stats.IOErrGetCount)
-			cmn.SparseWarn(cos.ModAIS, cnt, t, "GET local I/O error:", goi.lom.Cname(), "err:", err)
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModAIS), cnt, t, "GET local I/O error:", goi.lom.Cname(), "err:", err)
 
 		case cos.IsNotExist(err, ecode):
 			if goi.lom.IsFeatureSet(feat.CountObjectNotFoundStats) {

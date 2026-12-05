@@ -1,7 +1,8 @@
 // Package cmn provides common constants, types, and utilities for AIS clients
 // and AIStore.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package cmn
 
@@ -1641,6 +1642,16 @@ const (
 	clientTimeoutLongDflt = 5 * time.Minute
 	listObjTimeoutDflt    = 5 * time.Minute
 )
+
+// sparse log interval for internal stats (see cos.StatsLog)
+func (c *LogConf) StatsIval() time.Duration {
+	return max(c.StatsTime.D(), cos.StatsLogMin)
+}
+
+// sparse log interval for a running job (progress and warnings)
+func (c *LogConf) JobIval() time.Duration {
+	return cos.ClampDuration(c.StatsTime.D()/3, cos.JobLogMin, cos.JobLogMax)
+}
 
 func (c *ClientConf) Validate() error {
 	const (

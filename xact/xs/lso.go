@@ -1,7 +1,8 @@
 // Package xs is a collection of eXtended actions (xactions), including multi-object
 // operations, list-objects, (cluster) rebalance and (target) resilver, ETL, and more.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package xs
 
@@ -61,7 +62,8 @@ type (
 		maxLat atomic.Int64 // max successful Do() latency, nanos
 	}
 	LsoXact struct {
-		nbi *nbiCtx // native bucket inventory
+		nbi     *nbiCtx // native bucket inventory
+		invName string  // NBI name
 
 		msg       *apc.LsoMsg       // first message
 		msgCh     chan *apc.LsoMsg  // next messages
@@ -193,10 +195,11 @@ func (p *lsoFactory) Start() error {
 		if r.msg.IsFlagSet(apc.LsNBI) {
 			invName := p.hdr.Get(apc.HdrInvName)
 			debug.Assert(invName != "") // checked (or set) by target
-			r.nbi = &nbiCtx{bck: bck}
+			r.nbi = &nbiCtx{bck: bck, props: r.msg.PropsSet()}
 			if err := r.nbi.init(invName); err != nil {
 				return err
 			}
+			r.invName = invName
 		}
 	}
 
@@ -247,6 +250,8 @@ func (p *lsoFactory) beginStreams(r *LsoXact) error {
 /////////////
 // LsoXact //
 /////////////
+
+func (r *LsoXact) InvName() string { return r.invName }
 
 func (r *LsoXact) CtlMsg() string {
 	if r.msg == nil {

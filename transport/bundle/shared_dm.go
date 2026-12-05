@@ -1,7 +1,8 @@
 // Package bundle provides multi-streaming transport with the functionality
 // to dynamically (un)register receive endpoints, establish long-lived flows, and more.
 /*
- * Copyright (c) 2025-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package bundle
 
@@ -379,9 +380,9 @@ func (sdm *sharedDM) recv(hdr *transport.ObjHdr, r io.Reader, err error) error {
 		transport.DrainAndFreeReader(r)
 		n := sdm.stats.drops.Inc()
 		if closed {
-			cmn.SparseWarn(cos.ModTransport, n, sdm.trname(), "is closed (dropping all Rx)")
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModTransport), n, sdm.trname(), "is closed (dropping all Rx)")
 		} else {
-			cmn.SparseWarn(cos.ModTransport, n, sdm.trname(), "xid", xid, "not found - dropping", hdr.ObjName)
+			cos.SparseWarn(cmn.Rom.V(5, cos.ModTransport), n, sdm.trname(), "xid", xid, "not found - dropping", hdr.ObjName)
 		}
 		return nil
 	}
@@ -397,7 +398,7 @@ func (sdm *sharedDM) recv(hdr *transport.ObjHdr, r io.Reader, err error) error {
 	e := en.rx.RecvObj(hdr, r, nil) // not holding rxmu locked - race vs UnregRecv possible but benign
 	if e != nil {
 		n := sdm.stats.rxerr.Inc()
-		cmn.SparseWarn(cos.ModTransport, n, sdm.trname(), "Rx failure: [ xid:", xid, "err:", e, "oname:", hdr.ObjName, "num Rx errors:", n, "]")
+		cos.SparseWarn(cmn.Rom.V(5, cos.ModTransport), n, sdm.trname(), "Rx failure: [ xid:", xid, "err:", e, "oname:", hdr.ObjName, "num Rx errors:", n, "]")
 		return e
 	}
 	return nil

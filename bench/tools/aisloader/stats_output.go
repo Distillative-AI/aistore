@@ -1,6 +1,7 @@
 // Package aisloader
 /*
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package aisloader
 
@@ -34,7 +35,7 @@ func (p *params) checkStatsOutputObj() error {
 		return err
 	}
 	if !p.statsBck.Equal(&benchmarkBck) {
-		if _, err := api.HeadBucket(p.bp, p.statsBck, false); err != nil {
+		if _, err := api.HeadBucket(p.bp, p.statsBck, true); err != nil {
 			return fmt.Errorf("failed to check '-stats-output-obj=%s' bucket: %w", p.statsOutputObj, err)
 		}
 	}

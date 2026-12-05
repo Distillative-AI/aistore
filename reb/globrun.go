@@ -1,6 +1,7 @@
 // Package reb provides global cluster-wide rebalance upon adding/removing storage nodes.
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 package reb
 
@@ -387,7 +388,7 @@ func (reb *Reb) run(rargs *rargs) error {
 	return group.Wait()
 }
 
-func (reb *Reb) initRenew(rargs *rargs, extArgs *ExtArgs, ctlMsg func(sb *cos.SB), haveStreams bool) bool {
+func (reb *Reb) initRenew(rargs *rargs, extArgs *ExtArgs, ctlMsg func(core.Xact, *cos.SB), haveStreams bool) bool {
 	xargs := &xreg.RebArgs{
 		Bck:    rargs.bck,
 		Prefix: rargs.prefix,

@@ -1,6 +1,7 @@
 // Package aisloader
 /*
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: MIT
  */
 
 // `aisloader` is a benchmarking tool to measure storage performance. It's a load
@@ -245,7 +246,7 @@ func Start(version, buildtime string) (err error) {
 	}
 
 	// check stats destination before creating benchmark bucket
-	if runParams.statsOutputObj != "" && !runParams.dryRun {
+	if runParams.statsOutputObj != "" {
 		if err := runParams.checkStatsOutputObj(); err != nil {
 			return err
 		}
