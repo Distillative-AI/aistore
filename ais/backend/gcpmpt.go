@@ -54,7 +54,7 @@ type (
 	}
 )
 
-func (gsbp *gsbp) StartMpt(ctx context.Context, lom *core.LOM, _ *http.Request) (string, int, error) {
+func (gsbp *gsbp) StartMpt(ctx context.Context, lom *core.LOM, oreq *http.Request) (string, int, error) {
 	ctx = mptContext(ctx)
 	var (
 		cloudBck = lom.Bck().RemoteBck()
@@ -76,6 +76,14 @@ func (gsbp *gsbp) StartMpt(ctx context.Context, lom *core.LOM, _ *http.Request) 
 			apc.QparamMptUploads: []string{""},
 		}
 	}
+	if v, ok := lom.GetCustomKey(cos.HdrContentType); ok {
+		reqArgs.Header.Set(cos.HdrContentType, v)
+	}
+	if oreq != nil {
+		for k, v := range cmn.BackendHelpers.Google.DecodeMetadata(oreq.Header) {
+			reqArgs.Header.Set("X-Goog-Meta-"+k, v)
+		}
+	}
 
 	req, err := reqArgs.Req()
 	if err != nil {
@@ -93,7 +101,7 @@ func (gsbp *gsbp) StartMpt(ctx context.Context, lom *core.LOM, _ *http.Request) 
 	defer resp.Body.Close()
 
 	if err := checkMptResponse(resp, http.StatusOK); err != nil {
-		return "", resp.StatusCode, fmt.Errorf("gcp: failed to initiate multipart upload: %w", err)
+		return "", backendErrStatus(resp.StatusCode), fmt.Errorf("gcp: failed to initiate multipart upload: %w", err)
 	}
 
 	var result initiateMptUploadResult
@@ -153,7 +161,7 @@ func (gsbp *gsbp) PutMptPart(ctx context.Context, lom *core.LOM, reader cos.Read
 	defer resp.Body.Close()
 
 	if err := checkMptResponse(resp, http.StatusOK); err != nil {
-		return "", resp.StatusCode, fmt.Errorf("gcp: failed to upload part %d: %w", partNum, err)
+		return "", backendErrStatus(resp.StatusCode), fmt.Errorf("gcp: failed to upload part %d: %w", partNum, err)
 	}
 
 	etag := resp.Header.Get("ETag")
@@ -225,7 +233,7 @@ func (gsbp *gsbp) CompleteMpt(ctx context.Context, lom *core.LOM, _ *http.Reques
 	defer resp.Body.Close()
 
 	if err := checkMptResponse(resp, http.StatusOK); err != nil {
-		return "", "", resp.StatusCode, fmt.Errorf("gcp: failed to complete multipart upload: %w", err)
+		return "", "", backendErrStatus(resp.StatusCode), fmt.Errorf("gcp: failed to complete multipart upload: %w", err)
 	}
 
 	var result completeMptUploadResult
@@ -277,7 +285,7 @@ func (gsbp *gsbp) AbortMpt(ctx context.Context, lom *core.LOM, _ *http.Request, 
 	}
 	defer resp.Body.Close()
 	if err := checkMptResponse(resp, http.StatusNoContent); err != nil {
-		return resp.StatusCode, fmt.Errorf("gcp: failed to abort multipart upload: %w", err)
+		return backendErrStatus(resp.StatusCode), fmt.Errorf("gcp: failed to abort multipart upload: %w", err)
 	}
 	return 0, nil
 }

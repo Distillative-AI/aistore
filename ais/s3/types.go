@@ -205,7 +205,20 @@ func SetS3Headers(hdr http.Header, oah OAH) {
 	// 4. finally, user metadata (X-Amz-Meta-...)
 	for k, v := range oah.GetCustomMD() {
 		if strings.HasPrefix(k, HeaderMetaPrefix) {
-			hdr.Set(k, v)
+			hdr[strings.ToLower(k)] = []string{v} // lowercase on the wire (Header.Set would canonicalize)
+		}
+	}
+}
+
+// lowercase x-amz-meta-* header names
+func LowercaseMetadataHeaders(hdr http.Header) {
+	l := len(HeaderMetaPrefix)
+	for key, values := range hdr {
+		if len(key) > l && strings.EqualFold(key[:l], HeaderMetaPrefix) {
+			if lower := strings.ToLower(key); lower != key {
+				delete(hdr, key)
+				hdr[lower] = values
+			}
 		}
 	}
 }
