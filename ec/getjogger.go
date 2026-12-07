@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -46,6 +47,7 @@ type (
 		slices   []*slice             // slices downloaded from other targets
 		idToNode map[int]string       // existing sliceID <-> target
 		toDisk   bool                 // use memory or disk for temporary files
+		baseline os.FileInfo          // destination when the restore was requested (nil: absent)
 	}
 )
 
@@ -76,6 +78,7 @@ func (c *getJogger) newCtx(req *request) (*restoreCtx, error) {
 	ctx := allocRestoreCtx()
 	ctx.toDisk = useDisk(0 /*size of the original object is unknown*/, c.parent.config)
 	ctx.lom = lom
+	ctx.baseline = req.baseline
 	err = lom.Load(false /*cache it*/, false /*locked*/)
 	if cos.IsNotExist(err) {
 		err = nil
@@ -260,9 +263,14 @@ func (c *getJogger) restoreReplicaFromMem(ctx *restoreCtx) error {
 		Cksum:      cos.NewCksum(ctx.meta.CksumType, ctx.meta.ObjCksum),
 		Generation: ctx.meta.Generation,
 		Xact:       c.parent,
+		baseline:   ctx.baseline,
+		restoring:  true,
 	}
 	if err := WriteReplicaAndMeta(ctx.lom, args); err != nil {
 		writer.Free()
+		if errors.Is(err, ErrorNewerGeneration) {
+			return nil // keep the newer local object
+		}
 		return err
 	}
 
@@ -334,9 +342,12 @@ loop: //nolint:gocritic // keeping label for readability
 	defer cos.RemoveFile(tmpFQN)
 	args := &WriteArgs{
 		Reader: fh, MD: ctx.meta.NewPack(), Cksum: ctx.lom.Checksum(), workFQN: tmpFQN,
-		Generation: ctx.meta.Generation, Xact: c.parent,
+		Generation: ctx.meta.Generation, Xact: c.parent, baseline: ctx.baseline, restoring: true,
 	}
 	if err := WriteReplicaAndMeta(ctx.lom, args); err != nil {
+		if errors.Is(err, ErrorNewerGeneration) {
+			return nil // keep the newer local object
+		}
 		return err
 	}
 	return c.copyMissingReplicas(ctx, nil)
@@ -483,7 +494,7 @@ func (ctx *restoreCtx) checkSlice(sl *slice, sliceID int, sliceSize int64) (err 
 	case sl.rxErr != nil:
 		err = fmt.Errorf("failed to receive: %w", sl.rxErr)
 	case sl.generation != 0 && sl.generation != ctx.meta.Generation:
-		err = fmt.Errorf("generation %d, expected %d", sl.generation, ctx.meta.Generation)
+		err = fmt.Errorf("generation %d, expected %d", displayGen(sl.generation), displayGen(ctx.meta.Generation))
 	case sl.n != sliceSize:
 		err = fmt.Errorf("invalid size %d, expected %d", sl.n, sliceSize)
 	case sl.version != "" && ctx.meta.ObjVersion != "" && sl.version != ctx.meta.ObjVersion:
@@ -659,6 +670,8 @@ func (c *getJogger) restoreMainObj(ctx *restoreCtx) ([]*slice, error) {
 		Cksum:      cos.NewCksum(ctx.meta.CksumType, ctx.meta.ObjCksum),
 		Generation: mainMeta.Generation,
 		Xact:       c.parent,
+		baseline:   ctx.baseline,
+		restoring:  true,
 	}
 	err = WriteReplicaAndMeta(ctx.lom, args)
 	src.Close()
@@ -823,9 +836,12 @@ func (c *getJogger) restoreEncoded(ctx *restoreCtx) error {
 	// Restore and save locally the main replica
 	restored, err := c.restoreMainObj(ctx)
 	if err != nil {
-		nlog.Errorf("%s failed to restore main object %s: %v", core.T, ctx.lom, err)
 		c.freeDownloaded(ctx)
 		freeSlices(restored)
+		if errors.Is(err, ErrorNewerGeneration) {
+			return nil // keep the newer local object; do not upload older slices
+		}
+		nlog.Errorf("%s failed to restore main object %s: %v", core.T, ctx.lom, err)
 		return err
 	}
 
@@ -931,8 +947,8 @@ func (c *getJogger) requestMeta(ctx *restoreCtx) error {
 	// Cleanup: delete all metadatas with "obsolete" information
 	for k, v := range ctx.nodes {
 		if v.Generation != ctx.meta.Generation {
-			nlog.Warningf("Target %s[slice id %d] old generation: %v == %v",
-				k, v.SliceID, v.Generation, ctx.meta.Generation)
+			nlog.Warningf("Target %s[slice id %d] old generation: %d != %d",
+				k, v.SliceID, displayGen(v.Generation), displayGen(ctx.meta.Generation))
 			delete(ctx.nodes, k)
 		}
 	}

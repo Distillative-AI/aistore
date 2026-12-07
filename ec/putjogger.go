@@ -6,7 +6,9 @@
 package ec
 
 // TODO:
-// - failed encode: slices of the new generation may remain on peers (no cleanup without commit acks)
+// - failed encode: slices of the new generation may remain on peers (no cleanup without commit acks);
+//   the previous generation is invalidated (see invalidate)
+// - deferred commits: bounded by count (burst), not by staged bytes
 
 import (
 	"bytes"
@@ -72,6 +74,7 @@ var (
 	encCtxPool         sync.Pool
 	emptyCtx           encodeCtx
 	errSliceSendFailed = errors.New("failed to send slice")
+	errJoggerStopped   = errors.New("ec commit jogger stopped")
 )
 
 func allocCtx() (ctx *encodeCtx) {
@@ -163,6 +166,11 @@ func (c *putJogger) _do(req *request, lom *core.LOM) error {
 	case err == nil:
 	case cos.IsNotExist(err):
 		err = errSkipped // e.g., deleted while queued
+	case errors.Is(err, ErrorNewerGeneration):
+		if cmn.Rom.V(4, cos.ModEC) {
+			nlog.Infoln(c.parent.Name(), req.Action, lom.Cname(), "superseded:", err)
+		}
+		err = errSkipped
 	default:
 		err = cmn.NewErrFailedTo(core.T, req.Action, lom.Cname(), err)
 		c.parent.AddErr(err, 0)
@@ -183,7 +191,7 @@ func (c *putJogger) stop() {
 	c.commitMu.Unlock()
 	c.stopCh.Close()
 	for _, pending := range commits {
-		pending.finish(errors.New("ec commit jogger stopped"))
+		pending.finish(errJoggerStopped)
 		c.parent.DecPending()
 	}
 }
@@ -193,7 +201,13 @@ func (c *putJogger) queueCommit(pending *writeCtx) error {
 	c.commitMu.Lock()
 	if c.stopping {
 		c.commitMu.Unlock()
-		err := errors.New("ec commit jogger stopped")
+		pending.finish(errJoggerStopped)
+		return errJoggerStopped
+	}
+	// same bound as putCh and xactCh; over it, remove staged files and fail the receive
+	if n := len(c.commits); n >= cap(c.putCh) {
+		c.commitMu.Unlock()
+		err := fmt.Errorf("ec commit jogger: too many deferred commits (%d)", n)
 		pending.finish(err)
 		return err
 	}
@@ -207,24 +221,64 @@ func (c *putJogger) queueCommit(pending *writeCtx) error {
 	return nil
 }
 
+// take one entry at a time: stop() cancels those still queued;
+// the one taken is re-checked after acquiring the object lock
 func (c *putJogger) commitPending() {
-	c.commitMu.Lock()
-	commits := c.commits
-	c.commits = nil
-	c.commitMu.Unlock()
-	for _, pending := range commits {
-		pending.ct.Lock(true)
-		err := pending.commit()
-		pending.ct.Unlock(true)
+	for {
+		c.commitMu.Lock()
+		if c.stopping || len(c.commits) == 0 {
+			c.commitMu.Unlock()
+			return
+		}
+		pending := c.commits[0]
+		c.commits = c.commits[1:]
+		c.commitMu.Unlock()
+
+		err := errJoggerStopped
+		if c.lockCommit(pending) {
+			if !c.isStopping() {
+				err = pending.commit()
+			}
+			pending.ct.Unlock(true)
+		}
 		pending.finish(err)
 		c.parent.DecPending()
 	}
+}
+
+// cancellation must not wait for a transmission to release its rlock
+func (c *putJogger) lockCommit(pending *writeCtx) bool {
+	if pending.ct.TryLock(true) {
+		return true
+	}
+	ticker := time.NewTicker(cos.PollSleepShort)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopCh.Listen():
+			return false
+		case <-ticker.C:
+			if pending.ct.TryLock(true) {
+				return true
+			}
+		}
+	}
+}
+
+func (c *putJogger) isStopping() bool {
+	c.commitMu.Lock()
+	stopping := c.stopping
+	c.commitMu.Unlock()
+	return stopping
 }
 
 func (c *putJogger) ec(req *request, lom *core.LOM) (err error) {
 	switch req.Action {
 	case ActSplit:
 		err = c.encode(req, lom)
+		if err != nil && !cos.IsNotExist(err) && !errors.Is(err, ErrorNewerGeneration) {
+			c.invalidate(lom)
+		}
 		c.parent.stats.updateEncodeTime(time.Since(req.tm), err != nil)
 	case ActDelete:
 		err = c.cleanup(lom)
@@ -264,6 +318,11 @@ func (c *putJogger) encode(req *request, lom *core.LOM) error {
 	if err := lom.Load(false /*cache it*/, true /*locked*/); err != nil {
 		return err
 	}
+	ctMeta := core.NewCTFromLOM(lom, fs.ECMetaCT)
+	generation, err := nextGeneration(ctMeta)
+	if err != nil {
+		return err
+	}
 	ecConf := lom.Bprops().EC
 	req.IsCopy = IsECCopy(lom.Lsize(), &ecConf)
 	reqTargets := ecConf.ParitySlices + 1
@@ -276,7 +335,7 @@ func (c *putJogger) encode(req *request, lom *core.LOM) error {
 		return err
 	}
 	md := &Metadata{
-		MDVersion: MDVersionLast, Generation: time.Now().UnixNano(), Size: lom.Lsize(),
+		MDVersion: MDVersionLast, Generation: generation, Size: lom.Lsize(),
 		Data: ecConf.DataSlices, Parity: ecConf.ParitySlices, IsCopy: req.IsCopy,
 		FullReplica: core.T.SID(), ObjVersion: lom.Version(), Daemons: make(cos.MapStrUint16, reqTargets),
 	}
@@ -307,9 +366,8 @@ func (c *putJogger) encode(req *request, lom *core.LOM) error {
 
 	// write metafile while still rlocked (do not wait for transmission):
 	// other metafile writers require wlock; readers see tmp+rename
-	ctMeta := core.NewCTFromLOM(lom, fs.ECMetaCT)
 	if old, err := LoadMetadata(ctMeta.FQN()); err == nil && old.Generation > md.Generation {
-		return nil
+		return ErrorNewerGeneration // superseded during the operation
 	}
 	if err := ctMeta.Write(bytes.NewReader(md.NewPack()), -1, ""); err != nil {
 		return err
@@ -381,7 +439,44 @@ func (c *putJogger) cleanup(lom *core.LOM) error {
 		}
 		return err
 	}
+	return c.delRemote(lom, md)
+}
+
+// failed encode: remove the previous generation when it describes another version,
+// so that restore fails rather than returns stale data
+func (c *putJogger) invalidate(lom *core.LOM) {
+	lom.Lock(true)
+	ctMeta := core.NewCTFromLOM(lom, fs.ECMetaCT)
+	md, err := LoadMetadata(ctMeta.FQN())
+	if err == nil {
+		// equal lengths alone cannot identify an unversioned, unchecked object
+		if errL := lom.Load(false /*cache it*/, true /*locked*/); errL == nil &&
+			(md.ObjVersion != "" || md.ObjCksum != "") && md.matchesLOM(lom) {
+			lom.Unlock(true)
+			return
+		}
+		// retain the floor even when failure preceded generation allocation
+		g.gen.next(md.Generation, time.Now().UnixNano())
+		err = cos.RemoveFile(ctMeta.FQN())
+	}
+	lom.Unlock(true)
+	if err != nil {
+		if !cos.IsNotExist(err) {
+			nlog.Warningln("ec-encode invalidate:", lom.Cname(), err)
+		}
+		return
+	}
+	if err := c.delRemote(lom, md); err != nil {
+		nlog.Warningln("ec-encode invalidate:", lom.Cname(), err)
+	}
+}
+
+// delete the given generation's slices and replicas on other targets (holders skip newer ones)
+func (c *putJogger) delRemote(lom *core.LOM, md *Metadata) error {
 	nodes := md.RemoteTargets()
+	if len(nodes) == 0 {
+		return nil // (nil nodes would broadcast)
+	}
 	request := newIntraReq(reqDel, md, lom.Bck()).NewPack(g.smm)
 	o := transport.AllocSend()
 	o.Hdr = transport.ObjHdr{ObjName: lom.ObjName, Opaque: request, Opcode: reqDel}

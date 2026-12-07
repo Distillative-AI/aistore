@@ -6,6 +6,7 @@
 package reb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/NVIDIA/aistore/core"
 	"github.com/NVIDIA/aistore/core/meta"
 	"github.com/NVIDIA/aistore/core/mock"
+	"github.com/NVIDIA/aistore/ec"
 	"github.com/NVIDIA/aistore/fs"
 	"github.com/NVIDIA/aistore/transport"
 	"github.com/NVIDIA/aistore/xact/xreg"
@@ -407,5 +409,55 @@ func tstRargs(t *testing.T) *rargs {
 		config: cmn.GCO.Get(),
 		xreb:   xreb,
 		logHdr: "test",
+	}
+}
+
+// slice sent by rebalance carries its own checksum (from its metafile)
+func TestCTAttrsSliceCksum(t *testing.T) {
+	md := &ec.Metadata{Size: 10, Data: 2, Parity: 1, SliceID: 2, CksumType: cos.ChecksumCesXxh, CksumValue: "0123456789abcdef"}
+	oah := ctAttrs(md)
+	if oah.Size != 5 {
+		t.Errorf("slice size %d, expected 5", oah.Size)
+	}
+	if !oah.Cksum.Equal(cos.NewCksum(md.CksumType, md.CksumValue)) {
+		t.Errorf("slice checksum %v, expected %s", oah.Cksum, md.CksumValue)
+	}
+}
+
+// detection never waits: busy while publication (or rollback) is in progress
+func TestDetectLocalCTPublication(t *testing.T) {
+	_, bck := tstInitMpath(t)
+	ct, err := core.NewCTFromBO(meta.CloneBck(&bck), "provisional", fs.ECSliceCT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctMeta := ct.Clone(fs.ECMetaCT)
+	old := &ec.Metadata{MDVersion: ec.MDVersionLast, Generation: 7, Size: 3, Data: 1, Parity: 1, SliceID: 1}
+	if err := cos.CreateDir(filepath.Dir(ctMeta.FQN())); err != nil {
+		t.Fatal(err)
+	}
+	provisional := *old
+	provisional.Generation = 8
+	if err := ctMeta.Write(bytes.NewReader(provisional.NewPack()), -1, ""); err != nil {
+		t.Fatal(err)
+	}
+	incoming := *old
+	incoming.Daemons = cos.MapStrUint16{core.T.SID(): 1}
+	req := &stageNtfn{md: &incoming, action: ecActRebCT}
+
+	ct.Lock(true)
+	md, err := detectLocalCT(req, ct)
+	if !cmn.IsErrBusy(err) {
+		ct.Unlock(true)
+		t.Fatalf("read provisional metadata: %+v, err=%v", md, err)
+	}
+	if err := ctMeta.Write(bytes.NewReader(old.NewPack()), -1, ""); err != nil {
+		ct.Unlock(true)
+		t.Fatal(err)
+	}
+	ct.Unlock(true)
+	md, err = detectLocalCT(req, ct)
+	if err != nil || md.Generation != 7 {
+		t.Fatalf("read rolled-back generation: %+v, err=%v", md, err)
 	}
 }
