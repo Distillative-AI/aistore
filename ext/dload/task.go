@@ -28,7 +28,7 @@ const (
 )
 
 const (
-	retryCnt         = 10  // number of retries to external resource
+	retryCnt         = 10  // total attempts, including the first request
 	reqTimeoutFactor = 1.2 // newTimeout = prevTimeout * reqTimeoutFactor
 	internalErrorMsg = "internal server error"
 )
@@ -198,6 +198,13 @@ func (task *singleTask) downloadLocal(lom *core.LOM) (err error) {
 			nlog.Warningf("%s [retries: %d/%d]: failed to perform request: %v (code: %d)", task, i, retryCnt, err, herr.Status)
 			if _, exists := terminalStatuses[herr.Status]; exists {
 				return err // nothing we can do
+			}
+			if i+1 < retryCnt && cos.IsTransientStatus(herr.Status) {
+				select {
+				case <-task.downloadCtx.Done():
+					return task.downloadCtx.Err()
+				case <-time.After(backoff(i)):
+				}
 			}
 		} else {
 			if !cos.IsErrRetriableConn(err) {

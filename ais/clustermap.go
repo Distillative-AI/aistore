@@ -25,7 +25,6 @@ import (
 	"github.com/NVIDIA/aistore/cmn/nlog"
 	"github.com/NVIDIA/aistore/core/meta"
 	"github.com/NVIDIA/aistore/fs"
-	"github.com/NVIDIA/aistore/memsys"
 
 	jsoniter "github.com/json-iterator/go"
 )
@@ -56,9 +55,9 @@ const metasyncWaitForever time.Duration = -1
 
 type (
 	smapX struct {
-		_sgl     *memsys.SGL // jsp-formatted
-		vstr     string      // itoa(Version)
-		weighted bool        // published Smap only (joinReq)
+		encoded  []byte // immutable JSP encoding
+		vstr     string // itoa(Version)
+		weighted bool   // published Smap only (joinReq)
 		meta.Smap
 	}
 	smapOwner struct {
@@ -66,7 +65,7 @@ type (
 		sls     *sls
 		fpath   string
 		mpath   string // target's 2nd copy
-		immSize int64
+		immSize int
 		mu      sync.Mutex
 		// ditto
 		isTarget bool
@@ -105,7 +104,7 @@ type (
 		gfn         bool         // sent start-gfn notification
 	}
 
-	smapUpdatedCB func(newSmap, oldSmap *smapX, nfl, ofl cos.BitFlags)
+	smapUpdatedCB func(newSmap, oldSmap *smapX)
 )
 
 // interface guard
@@ -132,28 +131,13 @@ func (m *smapX) version() int64  { return m.Version }
 func (m *smapX) uuid() string    { return m.UUID }
 func (*smapX) jit(p *proxy) revs { return p.owner.smap.get() }
 
-func (m *smapX) sgl() *memsys.SGL {
-	if m._sgl.IsNil() {
-		return nil
-	}
-	return m._sgl
-}
-
 func (m *smapX) marshal() []byte {
-	m._sgl = m._encode(0)
-	return m._sgl.Bytes()
-}
-
-func (m *smapX) _encode(immSize int64) (sgl *memsys.SGL) {
-	sgl = memsys.PageMM().NewSGL(immSize)
-	err := jsp.Encode(sgl, m, m.JspOpts())
-	debug.AssertNoErr(err)
-	return
-}
-
-func (m *smapX) _free() {
-	m._sgl.Free()
-	m._sgl = nil
+	if m.encoded != nil {
+		return m.encoded
+	}
+	b, err := jsp.EncodeBytes(m, m.JspOpts(), 0)
+	cos.AssertNoErr(err)
+	return b
 }
 
 ///////////
@@ -371,7 +355,7 @@ func (m *smapX) clone() *smapX {
 		dst.Pmap[id] = v.Clone()
 	}
 	dst.Primary = dst.GetProxy(m.Primary.ID())
-	dst._sgl = nil
+	dst.encoded = nil
 	return dst
 }
 
@@ -652,20 +636,11 @@ func (r *smapOwner) synchronize(si *meta.Snode, newSmap *smapX, payload msPayloa
 		return err
 	}
 
-	var (
-		ofl, nfl cos.BitFlags
-		ofs, nfs string
-	)
 	r.mu.Lock()
 	smap := r.get()
 	if smap != nil && smap.UUID == newSmap.UUID && newSmap.Version >= smap.Version && smap.higherSoftVersion(newSmap) {
 		r.mu.Unlock()
 		return fmt.Errorf("%s: cannot lower cluster software version from %q to %q", si, smap.SoftVersion, newSmap.SoftVersion)
-	}
-	if nsi := newSmap.GetNode(si.ID()); nsi != nil && si.Flags != nsi.Flags {
-		ofl, nfl = si.Flags, nsi.Flags
-		ofs, nfs = si.Fl2S(), nsi.Fl2S()
-		si.Flags = nsi.Flags
 	}
 	if smap != nil {
 		curVer, newVer := smap.Version, newSmap.version()
@@ -693,10 +668,7 @@ func (r *smapOwner) synchronize(si *meta.Snode, newSmap *smapX, payload msPayloa
 
 	r.mu.Unlock()
 
-	if ofl != nfl {
-		nlog.Infof("%s flags: from %s to %s", si, ofs, nfs)
-	}
-	cb(newSmap, smap, nfl, ofl)
+	cb(newSmap, smap)
 
 	return nil
 }
@@ -712,13 +684,16 @@ func (r *smapOwner) save(fpath string, newSmap *smapX, payload msPayload) error 
 			return nil
 		}
 	}
-	sgl := newSmap._sgl
-	if sgl == nil {
-		sgl = newSmap._encode(r.immSize)
-		r.immSize = max(r.immSize, sgl.Len())
-		defer sgl.Free()
+	b := newSmap.encoded
+	if b == nil {
+		var err error
+		b, err = jsp.EncodeBytes(newSmap, newSmap.JspOpts(), r.immSize)
+		if err != nil {
+			return err
+		}
 	}
-	return jsp.SaveMeta(fpath, newSmap, sgl)
+	r.immSize = min(cap(b), 2*len(b))
+	return jsp.SaveMeta(fpath, newSmap, cos.NewBuffer(b))
 }
 
 // executes under lock
@@ -728,16 +703,14 @@ func (r *smapOwner) prepost(ctx *smapModifier) (clone *smapX, err error) {
 	if err = ctx.pre(ctx, clone); err != nil {
 		return
 	}
-	clone._sgl = clone._encode(r.immSize)
-	r.immSize = max(r.immSize, clone._sgl.Len())
+	clone.encoded, err = jsp.EncodeBytes(clone, clone.JspOpts(), r.immSize)
+	if err != nil {
+		return nil, err
+	}
 	if err := r.persist(clone); err != nil {
-		clone._free()
 		return nil, cmn.NewErrFailedTo(nil, "persist", clone, err)
 	}
 	ctx.nver = clone.version()
-	if ctx.final == nil {
-		clone._free()
-	}
 	r.put(clone)
 	if ctx.post != nil {
 		ctx.post(ctx, clone)

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,6 +99,8 @@ var (
 	}
 
 	client = &http.Client{}
+
+	fetched sync.Map // ETL name => immutable spec
 )
 
 var (
@@ -130,29 +133,38 @@ func GetTransformYaml(etlName string, replaceArgs ...string) ([]byte, error) {
 	if err := validateETLName(etlName); err != nil {
 		return nil, err
 	}
+	if spec, ok := fetched.Load(etlName); ok {
+		return spec.([]byte), nil
+	}
 
 	var (
 		resp   *http.Response
 		action = "get transform yaml for ETL[" + etlName + "]"
 		args   = &cmn.RetryArgs{
-			Call: func() (_ int, err error) {
-				req, e := http.NewRequestWithContext(context.Background(), http.MethodGet, links[etlName], http.NoBody)
-				if e != nil {
+			Call: func() (int, error) {
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, links[etlName], http.NoBody)
+				if err != nil {
 					return 0, err
 				}
 				resp, err = client.Do(req) //nolint:bodyclose // see defer close below
-				if resp != nil {
-					return resp.StatusCode, err
+				if err != nil {
+					return 0, err
 				}
-				return 0, err
+				status := resp.StatusCode
+				if cos.IsTransientStatus(status) {
+					cos.DrainReader(resp.Body)
+					cos.Close(resp.Body)
+					return status, cos.NewRetriableSoftFromStatus(status)
+				}
+				return status, nil
 			},
 			Action:   action,
 			SoftErr:  3,
 			HardErr:  1,
+			BackOff:  true,
 			IsClient: true,
 		}
 	)
-	// with retry in case github in unavailable for a moment
 	_, err := args.Do()
 	if err != nil {
 		return nil, err
@@ -168,6 +180,7 @@ func GetTransformYaml(etlName string, replaceArgs ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %s", resp.Status, string(b))
 	}
 
+	fetched.Store(etlName, b)
 	return b, nil
 }
 

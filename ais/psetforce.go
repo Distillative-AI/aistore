@@ -673,7 +673,7 @@ func (p *proxy) _becomeFinal(ctx *smapModifier, clone *smapX) {
 		nlog.Infoln("\t+", etl.String())
 	}
 	// metasync
-	debug.Assert(clone._sgl != nil)
+	debug.Assert(len(clone.encoded) != 0)
 	_ = p.metasyncer.sync(pairs...)
 
 	// synchronize IC tables
@@ -778,7 +778,14 @@ func (h *htrun) _commitForceJoin(w http.ResponseWriter, r *http.Request, msg *ac
 
 	h.owner.bmd.put(ncm.BMD)
 	h.owner.rmd.put(ncm.RMD)
-	h.owner.smap.put(nsmap)
+
+	// force-join bypasses smapOwner.synchronize
+	owner := h.owner.smap
+	owner.mu.Lock()
+	old := owner.get()
+	owner.put(nsmap)
+	owner.mu.Unlock()
+	h.smapUpdatedCB(nsmap, old)
 
 	// join self
 	var (
